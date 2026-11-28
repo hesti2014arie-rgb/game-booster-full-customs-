@@ -1,0 +1,74 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # dibutuhkan untuk membuat GitHub Release saat push tag v*
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Kalau yang diupload ke repo berupa file .zip, otomatis di-unzip dulu.
+      # Kalau project sudah di-upload biasa (tidak di-zip), langkah ini langsung lanjut.
+      - name: Unzip project (jika upload berupa zip)
+        id: proj
+        shell: bash
+        run: |
+          set -e
+          if [ -f settings.gradle.kts ] || [ -f settings.gradle ]; then
+            echo "Project tidak di-zip, langsung build dari root repo."
+            echo "dir=." >> "$GITHUB_OUTPUT"
+          else
+            ZIP="$(find . -maxdepth 2 -name '*.zip' -not -path './_src/*' | head -n 1)"
+            if [ -z "$ZIP" ]; then
+              echo "::error::Tidak ada settings.gradle(.kts) dan tidak ada file .zip di repo."
+              exit 1
+            fi
+            echo "Ketemu zip: $ZIP"
+            mkdir -p _src
+            unzip -q -o "$ZIP" -d _src
+            SETTINGS="$(find _src \( -name settings.gradle.kts -o -name settings.gradle \) | head -n 1)"
+            if [ -z "$SETTINGS" ]; then
+              echo "::error::settings.gradle(.kts) tidak ditemukan di dalam zip."
+              exit 1
+            fi
+            DIR="$(dirname "$SETTINGS")"
+            echo "Project ada di: $DIR"
+            echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build debug APK
+        working-directory: ${{ steps.proj.outputs.dir }}
+        run: gradle assembleDebug --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Game Booster
+          path: ${{ steps.proj.outputs.dir }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Publish GitHub Release (hanya saat tag v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ steps.proj.outputs.dir }}/app/build/outputs/apk/debug/*.apk
